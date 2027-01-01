@@ -143,15 +143,13 @@ illegal — most commonly `SPLINTER_ADV_MS` below the 20 ms BLE floor (see Confi
 
 ## Configuration
 
-In `idf.py menuconfig` → **Splinter**, `CONFIG_SPLINTER_IDENTITY_LIFETIME_SECONDS`
-defaults to 69 seconds. `CONFIG_SPLINTER_STAGGER_REFRESH` is on by default (four
-sets start and refresh 17.25 seconds apart); turn it off to refresh them together.
-
-Other tunables live at the top of `main/splinter_main.c`:
+Tunables live at the top of `main/splinter_main.c`:
 
 | Macro | Default | Effect |
 |-------|---------|--------|
 | `SPLINTER_ADV_MS` | 100 | On-air advertising interval per decoy (ms). **Must be ≥ 20** — the BLE minimum; anything lower is rejected by NimBLE (`ble_gap_ext_adv_params_validate rc=3`) and nothing advertises. |
+| `SPLINTER_STAGGER_REFRESH` | 1 | BLE 5: `1` starts and refreshes sets evenly across the lifetime; `0` refreshes them together. |
+| `SPLINTER_IDENTITY_LIFETIME_SECONDS` | 69 | BLE 5: seconds per identity (1–86400). With four staggered sets, one refreshes every 17.25 seconds. |
 | `SPLINTER_NAME_PROB` | 60 | % chance a decoy advertises a device name |
 | `SPLINTER_MFG_PROB` | 85 | % chance a decoy carries vendor manufacturer data |
 | `SPLINTER_ROTATE_MS` | 250 | Classic-ESP32 paced mode only: delay between decoys |

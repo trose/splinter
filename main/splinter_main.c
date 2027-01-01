@@ -41,6 +41,8 @@ static const char *TAG = "splinter";
 #define SPLINTER_NAME_PROB    40   // % chance a decoy advertises a device name
 #define SPLINTER_MFG_PROB     90   // % chance a decoy carries vendor mfg data
 #define SPLINTER_ADV_MS      100   // on-air advertising interval per decoy (ms)
+#define SPLINTER_STAGGER_REFRESH 1  // BLE 5: 1 = evenly spaced, 0 = grouped
+#define SPLINTER_IDENTITY_LIFETIME_SECONDS 69  // BLE 5: seconds per identity
 
 // 1 = flood/benchmark (max rate, reports devices/sec). 0 = paced decoy.
 #define SPLINTER_BENCHMARK     1
@@ -176,9 +178,11 @@ static void splinter_run(void)
         }
     }
     ESP_LOGI(TAG, "BLE5: %d advertising sets, %d-second identity lifetime",
-             SPLINTER_INSTANCES, CONFIG_SPLINTER_IDENTITY_LIFETIME_SECONDS);
+             SPLINTER_INSTANCES, SPLINTER_IDENTITY_LIFETIME_SECONDS);
 
-    const TickType_t lifetime = CONFIG_SPLINTER_IDENTITY_LIFETIME_SECONDS * configTICK_RATE_HZ;
+    _Static_assert(SPLINTER_IDENTITY_LIFETIME_SECONDS >= 1 && SPLINTER_IDENTITY_LIFETIME_SECONDS <= 86400,
+                   "BLE identity lifetime must be between 1 and 86400 seconds");
+    const TickType_t lifetime = SPLINTER_IDENTITY_LIFETIME_SECONDS * configTICK_RATE_HZ;
     TickType_t refresh_at = xTaskGetTickCount();
     for (;;) {
         for (uint8_t i = 0; i < SPLINTER_INSTANCES; i++) {
@@ -189,7 +193,7 @@ static void splinter_run(void)
                 ESP_LOGW(TAG, "refresh instance %u failed rc=%d", i, rc);
             }
 
-#ifdef CONFIG_SPLINTER_STAGGER_REFRESH
+#if SPLINTER_STAGGER_REFRESH
             // Round slot boundaries, not individual delays, to keep the full lifetime.
             TickType_t slot_start = lifetime * i / SPLINTER_INSTANCES;
             TickType_t slot_end = lifetime * (i + 1) / SPLINTER_INSTANCES;
