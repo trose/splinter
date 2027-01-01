@@ -6,3 +6,5 @@ sdkconfig.old
 *.map
 managed_components/
 dependencies.lock
+splinter-fake-demo*
+/AGENTS.md

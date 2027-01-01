@@ -12,7 +12,7 @@ real device(s) don't stand out.
 
 ## What it does
 
-Every `SPLINTER_ROTATE_MS` (default 250 ms) splinter retires the current advertisement
+On the ESP32-C5, splinter staggers four decoys by default (see [Configuration](#configuration))
 and mints a new decoy with:
 
 - a fresh **random-static MAC** — exactly what modern phones, watches and earbuds already
@@ -21,7 +21,7 @@ and mints a new decoy with:
   manufacturer-specific data** (the spec-defined vendor signal a scanner actually reads);
 - an optional short device name and a benign random payload.
 
-A scanner sampling over a few seconds therefore logs dozens of distinct, vendor-attributed
+A scanner sampling over time therefore logs distinct, vendor-attributed
 devices appearing and disappearing.
 
 ## What it deliberately does NOT do (non-intrusive BLE connections)
@@ -40,9 +40,8 @@ This helps prevent annoying pop-ups that are seen in other "spammers" in other p
 ## Hardware
 
 **Primary target: ESP32-C5** (RISC-V, Bluetooth 5). BLE 5 extended advertising lets
-splinter run several *genuinely concurrent* decoy instances (each with its own MAC) on
-top of maximum churn — see `sdkconfig.defaults.esp32c5`. This is the build documented
-below.
+splinter run several *genuinely concurrent* decoy instances (each with its own MAC) —
+see `sdkconfig.defaults.esp32c5`. This is the build documented below.
 
 The classic **ESP32-WROVER-E** (BT 4.2) is also supported as a fallback — it runs one
 legacy advertiser rotated at full rate. See [Classic ESP32](#classic-esp32-fallback) at
@@ -128,7 +127,7 @@ only sampled at reset and must stay low.
 idf.py -p /dev/ttyACM0 monitor          # Ctrl+] to exit
 ```
 
-You should see `rate: N refreshes/sec, 4 live instances` every second. Scan with a BLE
+You should see `Refreshed advertising set 0` at startup. Scan with a BLE
 app (e.g. nRF Connect) to watch the decoy crowd. `monitor` is read-only, so it's the one
 `idf.py` serial command that works normally here.
 
@@ -138,7 +137,7 @@ Once set up, each edit → test cycle is: **`idf.py build`** (never skip — esp
 compile) → BOOT-hold / tap RST / keep holding BOOT → the `esptool.py … write_flash
 "@flash_args"` command → release BOOT → tap RST → `idf.py -p /dev/ttyACM0 monitor`.
 
-A healthy boot logs `rate: N refreshes/sec, 4 live instances (fail=0)` with **no `rc=3`**
+A healthy boot logs `Refreshed advertising set 0` with **no `rc=3`**
 errors. If you see `rc=3` on every `configure instance`, an advertising parameter is
 illegal — most commonly `SPLINTER_ADV_MS` below the 20 ms BLE floor (see Configuration).
 
@@ -149,7 +148,8 @@ Tunables live at the top of `main/splinter_main.c`:
 | Macro | Default | Effect |
 |-------|---------|--------|
 | `SPLINTER_ADV_MS` | 100 | On-air advertising interval per decoy (ms). **Must be ≥ 20** — the BLE minimum; anything lower is rejected by NimBLE (`ble_gap_ext_adv_params_validate rc=3`) and nothing advertises. |
-| `SPLINTER_EXT_REFRESH_MS` | 20 | C5: gap between per-instance identity refreshes (lower = denser churn; too low starves the single core) |
+| `SPLINTER_STAGGER_REFRESH` | 1 | BLE 5: `1` starts and refreshes sets evenly across the lifetime; `0` refreshes them together. |
+| `SPLINTER_IDENTITY_LIFETIME_SECONDS` | 69 | BLE 5: seconds per identity (1–86400). With four staggered sets, one refreshes every 17.25 seconds. |
 | `SPLINTER_NAME_PROB` | 60 | % chance a decoy advertises a device name |
 | `SPLINTER_MFG_PROB` | 85 | % chance a decoy carries vendor manufacturer data |
 | `SPLINTER_ROTATE_MS` | 250 | Classic-ESP32 paced mode only: delay between decoys |
