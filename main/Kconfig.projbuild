@@ -1,0 +1,19 @@
+menu "Splinter"
+    depends on BT_NIMBLE_EXT_ADV
+
+    config SPLINTER_STAGGER_REFRESH
+        bool "Stagger advertising set starts and refreshes"
+        default y
+        help
+            Spread starts and refreshes evenly across an identity lifetime.
+            Disable to start all sets together and refresh them as a group.
+
+    config SPLINTER_IDENTITY_LIFETIME_SECONDS
+        int "Advertising identity lifetime (seconds)"
+        range 1 86400
+        default 69
+        help
+            How long each set keeps its address and advertisement payload.
+            Applies to both staggered and grouped rotation.
+
+endmenu

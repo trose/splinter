@@ -9,8 +9,7 @@
 //     a single MAC on air at a time that churns into a large crowd over time.
 //   * BLE-5 chips, e.g. ESP32-C5 / C3 (CONFIG_BT_NIMBLE_EXT_ADV): up to
 //     CONFIG_BT_NIMBLE_MAX_EXT_ADV_INSTANCES *concurrent* legacy-PDU advertising
-//     sets, each with its own MAC, all rotated round-robin — genuinely
-//     simultaneous decoys AND maximum churn.
+//     sets, each with its own MAC. Starts and refreshes are staggered by default.
 //
 // Decoy guardrails (see decoy_vendors.h): advertising is NON-CONNECTABLE and the
 // payload is never shaped like Apple Continuity / Microsoft Swift Pair / Google
@@ -42,10 +41,6 @@ static const char *TAG = "splinter";
 #define SPLINTER_NAME_PROB    40   // % chance a decoy advertises a device name
 #define SPLINTER_MFG_PROB     90   // % chance a decoy carries vendor mfg data
 #define SPLINTER_ADV_MS      100   // on-air advertising interval per decoy (ms)
-#define SPLINTER_EXT_REFRESH_MS 20 // C5 ext-adv: gap between per-instance identity
-                                   // refreshes. The instances advertise concurrently
-                                   // on their own; this just paces the churn AND
-                                   // yields the single core (host/USB/idle/WDT).
 
 // 1 = flood/benchmark (max rate, reports devices/sec). 0 = paced decoy.
 #define SPLINTER_BENCHMARK     1
@@ -114,10 +109,11 @@ static void build_decoy_fields(struct ble_hs_adv_fields *f, uint8_t *mfg)
 // =========================================================================
 // BLE 5 path: several CONCURRENT extended-advertising instances (e.g. C5/C3)
 // =========================================================================
-#ifndef CONFIG_BT_NIMBLE_MAX_EXT_ADV_INSTANCES
-#define CONFIG_BT_NIMBLE_MAX_EXT_ADV_INSTANCES 1
-#endif
+#if CONFIG_BT_NIMBLE_MAX_EXT_ADV_INSTANCES > 0
 #define SPLINTER_INSTANCES   CONFIG_BT_NIMBLE_MAX_EXT_ADV_INSTANCES
+#else
+#define SPLINTER_INSTANCES   1
+#endif
 
 // Configure one instance as a legacy-PDU, non-connectable advertiser so it is
 // visible to ordinary (legacy) scanners. Done once per instance at startup.
@@ -179,32 +175,32 @@ static void splinter_run(void)
             ESP_LOGW(TAG, "configure instance %u failed rc=%d", i, rc);
         }
     }
-    ESP_LOGW(TAG, "BLE5 flood: %d concurrent ext-adv instances, round-robin refresh",
-             SPLINTER_INSTANCES);
+    ESP_LOGI(TAG, "BLE5: %d advertising sets, %d-second identity lifetime",
+             SPLINTER_INSTANCES, CONFIG_SPLINTER_IDENTITY_LIFETIME_SECONDS);
 
-    uint8_t inst = 0;
-    uint32_t t0 = esp_log_timestamp(), ok = 0, fail = 0;
+    const TickType_t lifetime = CONFIG_SPLINTER_IDENTITY_LIFETIME_SECONDS * configTICK_RATE_HZ;
+    TickType_t refresh_at = xTaskGetTickCount();
     for (;;) {
-        if (refresh_instance(inst) == 0) {
-            ok++;
-        } else {
-            fail++;
-        }
-        inst = (inst + 1) % SPLINTER_INSTANCES;
+        for (uint8_t i = 0; i < SPLINTER_INSTANCES; i++) {
+            int rc = refresh_instance(i);
+            if (rc == 0) {
+                ESP_LOGI(TAG, "Refreshed advertising set %u", i);
+            } else {
+                ESP_LOGW(TAG, "refresh instance %u failed rc=%d", i, rc);
+            }
 
-        uint32_t now = esp_log_timestamp();
-        if (now - t0 >= 1000) {
-            ESP_LOGW(TAG, "rate: %lu refreshes/sec, %d live instances (fail=%lu)",
-                     (unsigned long)ok, SPLINTER_INSTANCES, (unsigned long)fail);
-            ok = 0;
-            fail = 0;
-            t0 = now;
+#ifdef CONFIG_SPLINTER_STAGGER_REFRESH
+            // Round slot boundaries, not individual delays, to keep the full lifetime.
+            TickType_t slot_start = lifetime * i / SPLINTER_INSTANCES;
+            TickType_t slot_end = lifetime * (i + 1) / SPLINTER_INSTANCES;
+            TickType_t delay = slot_end - slot_start;
+#else
+            TickType_t delay = i + 1 == SPLINTER_INSTANCES ? lifetime : 0;
+#endif
+            if (delay > 0) {
+                xTaskDelayUntil(&refresh_at, delay);
+            }
         }
-
-        // Always yield: on the single-core C5 a tight loop starves the BLE host,
-        // the USB-Serial-JTAG console, and the idle/watchdog tasks. The 4
-        // instances keep advertising concurrently between refreshes regardless.
-        vTaskDelay(pdMS_TO_TICKS(SPLINTER_EXT_REFRESH_MS));
     }
 }
 
