@@ -12,6 +12,17 @@ real device(s) don't stand out.
 
 ## What it does
 
+On this branch, the ESP32-C5 defaults to a rideshare simulation. The driver stays;
+rider A boards, rider B boards, then A and B leave in that order. Each stage lasts
+`SPLINTER_TRIP_STAGE_SECONDS` (69 seconds). Each occupant gets one identity per
+configured advertising set (four by default). Addresses and payloads stay the
+same for the whole ride; the next pickup gets new devices.
+
+The four sets are shared: each occupant gets a one-second turn. With a driver
+and two riders, a scanner can see up to 12 distinct identities over three seconds,
+but only four sets advertise at once. A scanner may cache departed devices.
+Set `SPLINTER_RIDESHARE` to `0` in `main/splinter_main.c` for regular rotation:
+
 On the ESP32-C5, splinter staggers four decoys by default (see [Configuration](#configuration))
 and mints a new decoy with:
 

@@ -43,6 +43,8 @@ static const char *TAG = "splinter";
 #define SPLINTER_ADV_MS      100   // on-air advertising interval per decoy (ms)
 #define SPLINTER_STAGGER_REFRESH 1  // BLE 5: 1 = evenly spaced, 0 = grouped
 #define SPLINTER_IDENTITY_LIFETIME_SECONDS 69  // BLE 5: seconds per identity
+#define SPLINTER_RIDESHARE 1  // BLE 5: 1 = simulate trips, 0 = regular rotation
+#define SPLINTER_TRIP_STAGE_SECONDS 69  // time between pickups or drop-offs
 
 // 1 = flood/benchmark (max rate, reports devices/sec). 0 = paced decoy.
 #define SPLINTER_BENCHMARK     1
@@ -136,37 +138,92 @@ static int configure_instance(uint8_t instance)
     return ble_gap_ext_adv_configure(instance, &p, NULL, NULL, NULL);
 }
 
-// Give one instance a fresh identity (MAC + payload) and (re)start it. The other
-// instances keep advertising throughout, so ~SPLINTER_INSTANCES are always live.
-static int refresh_instance(uint8_t instance)
-{
-    int rc;
-
-    ble_gap_ext_adv_stop(instance);      // ok if it wasn't running
-
-    uint8_t raw[6];
-    make_random_static_addr(raw);
+// Keep the serialized payload as well as the address so a returning advertising
+// set looks like the same device throughout a trip.
+typedef struct {
     ble_addr_t addr;
-    addr.type = BLE_ADDR_RANDOM;
-    memcpy(addr.val, raw, sizeof(raw));
-    rc = ble_gap_ext_adv_set_addr(instance, &addr);
-    if (rc != 0) return rc;
+    uint8_t data[BLE_HS_ADV_MAX_SZ];
+    uint8_t len;
+} decoy_identity_t;
+
+static int make_identity(decoy_identity_t *identity)
+{
+    identity->addr.type = BLE_ADDR_RANDOM;
+    make_random_static_addr(identity->addr.val);
 
     struct ble_hs_adv_fields fields;
     uint8_t mfg[10];
     build_decoy_fields(&fields, mfg);
+    identity->len = 0;
+    return ble_hs_adv_set_fields(&fields, identity->data, &identity->len, sizeof(identity->data));
+}
 
-    uint8_t buf[BLE_HS_ADV_MAX_SZ];
-    uint8_t buf_len = 0;
-    rc = ble_hs_adv_set_fields(&fields, buf, &buf_len, sizeof(buf));
+static int advertise_identity(uint8_t instance, const decoy_identity_t *identity)
+{
+    ble_gap_ext_adv_stop(instance);      // ok if it wasn't running
+    int rc = ble_gap_ext_adv_set_addr(instance, &identity->addr);
     if (rc != 0) return rc;
 
-    struct os_mbuf *om = ble_hs_mbuf_from_flat(buf, buf_len);
+    struct os_mbuf *om = ble_hs_mbuf_from_flat(identity->data, identity->len);
     if (om == NULL) return BLE_HS_ENOMEM;
     rc = ble_gap_ext_adv_set_data(instance, om);   // consumes om
     if (rc != 0) return rc;
 
     return ble_gap_ext_adv_start(instance, 0, 0);  // duration 0 = forever
+}
+
+static void run_rideshare(void)
+{
+    enum { DRIVER, RIDER_A, RIDER_B, PEOPLE };
+    // A shared ride: pick up A, pick up B, drop off A, drop off B, repeat.
+    static const bool trips[][PEOPLE] = {
+        {true, false, false}, {true, true, false},
+        {true, true, true},   {true, false, true},
+    };
+    _Static_assert(SPLINTER_TRIP_STAGE_SECONDS >= PEOPLE, "Allow one second per occupant");
+    decoy_identity_t devices[PEOPLE][SPLINTER_INSTANCES];
+    bool aboard[PEOPLE] = {false};
+    int on_air = -1;
+    TickType_t next = xTaskGetTickCount();
+    for (;;) {
+        for (size_t stage = 0; stage < sizeof(trips) / sizeof(trips[0]); stage++) {
+            for (int p = DRIVER; p < PEOPLE; p++) {
+                if (aboard[p] == trips[stage][p]) continue;
+                aboard[p] = trips[stage][p];
+                ESP_LOGI(TAG, "Occupant %d %s", p, aboard[p] ? "boarded" : "left");
+                if (!aboard[p]) continue;
+                for (int i = 0; i < SPLINTER_INSTANCES; i++) {
+                    int rc = make_identity(&devices[p][i]);
+                    if (rc != 0) {
+                        ESP_LOGE(TAG, "Cannot encode occupant %d device %d: rc=%d", p, i, rc);
+                        devices[p][i].len = 0;
+                    }
+                }
+            }
+
+            int p = DRIVER;
+            for (unsigned second = 0; second < SPLINTER_TRIP_STAGE_SECONDS; second++) {
+                if (on_air != p) {
+                    on_air = p;
+                    for (uint8_t i = 0; i < SPLINTER_INSTANCES; i++) {
+                        if (devices[p][i].len == 0) {
+                            ble_gap_ext_adv_stop(i);
+                            continue;
+                        }
+                        int rc = advertise_identity(i, &devices[p][i]);
+                        if (rc != 0) {
+                            ESP_LOGW(TAG, "Occupant %d device %u failed rc=%d", p, i, rc);
+                            on_air = -1; // retry even if the same occupant is next
+                        }
+                    }
+                }
+                xTaskDelayUntil(&next, configTICK_RATE_HZ);
+                do {
+                    p = (p + 1) % PEOPLE;
+                } while (!aboard[p]);
+            }
+        }
+    }
 }
 
 static void splinter_run(void)
@@ -177,6 +234,10 @@ static void splinter_run(void)
             ESP_LOGW(TAG, "configure instance %u failed rc=%d", i, rc);
         }
     }
+    if (SPLINTER_RIDESHARE) {
+        run_rideshare();
+        return;
+    }
     ESP_LOGI(TAG, "BLE5: %d advertising sets, %d-second identity lifetime",
              SPLINTER_INSTANCES, SPLINTER_IDENTITY_LIFETIME_SECONDS);
 
@@ -186,7 +247,9 @@ static void splinter_run(void)
     TickType_t refresh_at = xTaskGetTickCount();
     for (;;) {
         for (uint8_t i = 0; i < SPLINTER_INSTANCES; i++) {
-            int rc = refresh_instance(i);
+            decoy_identity_t identity;
+            int rc = make_identity(&identity);
+            if (rc == 0) rc = advertise_identity(i, &identity);
             if (rc == 0) {
                 ESP_LOGI(TAG, "Refreshed advertising set %u", i);
             } else {
